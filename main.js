@@ -89,6 +89,17 @@ onRoute(setActive);
 // ---- Session flow -----------------------------------------------------------------
 let entering = false;
 let recovering = false;
+// A password-reset email link signs the person in (that is how it proves who they are) a moment BEFORE the library announces that
+// this was a recovery. Without this check the app saw "a session" first, opened the dashboard, and the "Choose a new password"
+// screen never stayed up. So a recovery link is recognised from the address itself, before anything else runs.
+const isRecoveryLink = () => /(^|[#&?])type=recovery(&|$)/.test(`${location.hash}${location.search}`);
+const isExpiredLink = () => /error_code=otp_expired|error_description=.*(expired|invalid)/i.test(`${location.hash}${location.search}`);
+let recoveryShown = false;
+function openRecovery() {
+  if (recoveryShown) return;
+  recoveryShown = true;
+  showRecovery(async () => { recovering = false; recoveryShown = false; const s = await api.auth.getSession(); if (s) await enter(s); });
+}
 
 function showFatal(err) {
   console.error(err);
@@ -121,7 +132,7 @@ async function join(code) {
 }
 
 async function enter(session) {
-  if (entering) return;
+  if (entering || recovering) return;   // never open the app underneath the "Choose a new password" screen
   entering = true;
   try {
     state.user = session.user;
@@ -153,12 +164,13 @@ export async function boot(clientOverride) {
   });
   api.init(client);
   captureInvite();
+  if (isRecoveryLink()) { recovering = true; setTimeout(openRecovery, 0); }
 
   // Do not await Supabase calls inside this callback: hand off to a timer instead.
   client.auth.onAuthStateChange((event, session) => {
     if (event === 'PASSWORD_RECOVERY') {
       recovering = true;
-      setTimeout(() => showRecovery(async () => { recovering = false; const s = await api.auth.getSession(); if (s) await enter(s); }), 0);
+      setTimeout(openRecovery, 0);
     } else if (event === 'SIGNED_OUT') {
       clearState();
       setTimeout(() => showAuth({ invite: store.get(INVITE_KEY) }), 0);
